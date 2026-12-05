@@ -1,5 +1,5 @@
 # Development infrastructure only (PostgreSQL + MinIO).
-# The api and web apps run on the host with `pnpm dev:api` / `pnpm dev:web`.
+# The api and web apps run on the host: `pnpm dev` (or `pnpm start:dev`) here, `pnpm dev` in trustone-web.
 # Values come from the root .env file (copy .env.example).
 name: trustone
 

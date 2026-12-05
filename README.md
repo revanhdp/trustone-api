@@ -25,10 +25,14 @@ pnpm catalog:import           # impor 402 produk hasil ekstraksi PDF sebagai dra
 pnpm start:dev                # http://localhost:4000/api/v1 · Swagger http://localhost:4000/api/docs
 ```
 
+Setelah setup awal, cukup `pnpm dev`: menyalakan container (menunggu healthy), menerapkan migration
+yang belum jalan, lalu `start:dev`.
+
 ## Perintah
 
 | Perintah | Fungsi |
 |---|---|
+| `pnpm dev` | `infra:up` (tunggu healthy) → `db:migrate` → `start:dev` |
 | `pnpm infra:up` / `infra:down` / `infra:logs` | container PostgreSQL + MinIO |
 | `pnpm db:migrate` / `db:migrate:status` | migration (forward-only, checksum dicek) |
 | `pnpm db:seed` | data referensi (tidak menimpa perubahan admin) |
