@@ -1,5 +1,6 @@
-# Production stack: PostgreSQL, MinIO, api, website, a read-only file gateway and a Cloudflare Tunnel.
-# Nothing listens on a public port; Cloudflare reaches the site through the tunnel.
+# Production stack: PostgreSQL, MinIO, api, website and one gateway on a single hostname.
+# Nothing listens on a public port: the gateway is bound to loopback and Cloudflare reaches it
+# through a tunnel (cloudflared on the host, or the optional `cloudflared` service: --profile tunnel).
 #
 #   cp env.production.example .env   # then fill in every value
 #   docker compose -f docker-compose.prod.yml up -d --build
@@ -66,14 +67,15 @@ services:
       STORAGE_REGION: us-east-1
       STORAGE_PUBLIC_BUCKET: trustone-public
       STORAGE_PRIVATE_BUCKET: trustone-private
-      STORAGE_PUBLIC_BASE_URL: https://${FILES_HOST:?FILES_HOST is required}/trustone-public
-      STORAGE_PRESIGN_ORIGIN: https://${FILES_HOST}
+      # Files are served by the gateway on the site's own hostname.
+      STORAGE_PUBLIC_BASE_URL: https://${WEB_HOST:?WEB_HOST is required}/trustone-public
+      STORAGE_PRESIGN_ORIGIN: https://${WEB_HOST}
       STORAGE_AUTO_CREATE_BUCKETS: "true"
       STORAGE_PRESIGNED_TTL_SECONDS: 300
       AUTH_SESSION_TTL_HOURS: 12
       # The website container forwards the visitor's address; trust the private Docker network.
       TRUST_PROXY: loopback,uniquelocal
-      CORS_ORIGINS: https://${WEB_HOST:?WEB_HOST is required}
+      CORS_ORIGINS: https://${WEB_HOST}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/api/v1/health >/dev/null || exit 1"]
       interval: 10s
@@ -93,31 +95,31 @@ services:
     environment:
       API_INTERNAL_URL: http://api:4000/api/v1
       SITE_URL: https://${WEB_HOST}
-    # Loopback only, for checks over SSH; the public path is the tunnel.
-    ports:
-      - "127.0.0.1:${WEB_LOCAL_PORT:-3100}:3000"
 
-  # Public, read-only gateway to MinIO: GET/HEAD only, so the S3 write/admin API is never exposed.
-  files:
+  # The only published port (loopback): website plus read-only file paths. See Caddyfile.
+  gateway:
     image: caddy:2-alpine
     restart: unless-stopped
     depends_on:
+      web:
+        condition: service_started
       minio:
         condition: service_healthy
     volumes:
-      - ./Caddyfile.files:/etc/caddy/Caddyfile:ro
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
     ports:
-      - "127.0.0.1:${FILES_LOCAL_PORT:-3101}:8080"
+      - "127.0.0.1:${GATEWAY_LOCAL_PORT:-3100}:8080"
 
+  # Optional: only when the host has no cloudflared of its own. Public hostname -> http://gateway:8080.
   cloudflared:
     image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
     restart: unless-stopped
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
     depends_on:
-      - web
-      - files
+      - gateway
 
 volumes:
   postgres-data:

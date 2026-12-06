@@ -1,0 +1,33 @@
+# Single entry point behind the Cloudflare Tunnel (one hostname):
+#   /trustone-public/*, /trustone-private/*  -> MinIO, GET/HEAD only (public images, presigned downloads)
+#   everything else                          -> website
+# The Host header is passed through unchanged, which presigned URL signatures depend on.
+{
+	admin off
+	auto_https off
+	servers {
+		# Keep the visitor address that cloudflared forwards (it reaches us over the Docker bridge).
+		trusted_proxies static private_ranges
+	}
+}
+
+:8080 {
+	@files path /trustone-public/* /trustone-private/*
+	handle @files {
+		# Uploaded files share the site's origin: never let one run as a page here.
+		header {
+			X-Content-Type-Options nosniff
+			Content-Security-Policy "sandbox; default-src 'none'; img-src 'self'"
+			-Server
+		}
+		@read method GET HEAD
+		handle @read {
+			reverse_proxy minio:9000
+		}
+		respond "Method not allowed" 405
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}
