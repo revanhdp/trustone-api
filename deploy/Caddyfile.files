@@ -1,0 +1,15 @@
+# Read-only gateway in front of MinIO. Public catalog images and presigned private downloads are GET/HEAD;
+# everything else (uploads, bucket admin) is refused here and only reachable by the api on the Docker network.
+# The Host header is passed through unchanged, which presigned URL signatures depend on.
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	@read method GET HEAD
+	handle @read {
+		reverse_proxy minio:9000
+	}
+	respond "Method not allowed" 405
+}

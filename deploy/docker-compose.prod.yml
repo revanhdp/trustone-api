@@ -1,0 +1,124 @@
+# Production stack: PostgreSQL, MinIO, api, website, a read-only file gateway and a Cloudflare Tunnel.
+# Nothing listens on a public port; Cloudflare reaches the site through the tunnel.
+#
+#   cp env.production.example .env   # then fill in every value
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Expects trustone-web to be cloned next to trustone-api (../../trustone-web from here).
+name: trustone-prod
+
+x-minio-image: &minio-image ${MINIO_IMAGE:-cgr.dev/chainguard/minio@sha256:e9cf6b99c226e9539ed0f14b6f00e37b07da153c7ba1f4f8709c807574b471ec}
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-trustone}
+      POSTGRES_USER: ${POSTGRES_USER:-trustone}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  minio:
+    image: *minio-image
+    restart: unless-stopped
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - 'exec 3<>/dev/tcp/127.0.0.1/9000 && printf "GET /minio/health/live HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && read -r line <&3 && [[ $$line == *" 200 "* ]]'
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: ..
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      API_PORT: 4000
+      # Use URL-safe passwords (e.g. `openssl rand -hex 24`): they are embedded in this URL.
+      DATABASE_URL: postgres://${POSTGRES_USER:-trustone}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-trustone}
+      STORAGE_ENDPOINT: minio
+      STORAGE_PORT: 9000
+      STORAGE_USE_SSL: "false"
+      STORAGE_ACCESS_KEY: ${MINIO_ROOT_USER}
+      STORAGE_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      STORAGE_REGION: us-east-1
+      STORAGE_PUBLIC_BUCKET: trustone-public
+      STORAGE_PRIVATE_BUCKET: trustone-private
+      STORAGE_PUBLIC_BASE_URL: https://${FILES_HOST:?FILES_HOST is required}/trustone-public
+      STORAGE_PRESIGN_ORIGIN: https://${FILES_HOST}
+      STORAGE_AUTO_CREATE_BUCKETS: "true"
+      STORAGE_PRESIGNED_TTL_SECONDS: 300
+      AUTH_SESSION_TTL_HOURS: 12
+      # The website container forwards the visitor's address; trust the private Docker network.
+      TRUST_PROXY: loopback,uniquelocal
+      CORS_ORIGINS: https://${WEB_HOST:?WEB_HOST is required}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/api/v1/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  web:
+    build:
+      context: ../../trustone-web
+      args:
+        SITE_URL: https://${WEB_HOST}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_INTERNAL_URL: http://api:4000/api/v1
+      SITE_URL: https://${WEB_HOST}
+    # Loopback only, for checks over SSH; the public path is the tunnel.
+    ports:
+      - "127.0.0.1:${WEB_LOCAL_PORT:-3100}:3000"
+
+  # Public, read-only gateway to MinIO: GET/HEAD only, so the S3 write/admin API is never exposed.
+  files:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./Caddyfile.files:/etc/caddy/Caddyfile:ro
+    ports:
+      - "127.0.0.1:${FILES_LOCAL_PORT:-3101}:8080"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - web
+      - files
+
+volumes:
+  postgres-data:
+  minio-data:

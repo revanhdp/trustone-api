@@ -78,6 +78,15 @@ export class EnvironmentVariables {
   @IsUrl({ require_tld: false })
   STORAGE_PUBLIC_BASE_URL?: string;
 
+  /**
+   * Origin browsers use to reach object storage for presigned downloads (e.g. https://files.example.com),
+   * when it differs from STORAGE_ENDPOINT, such as the api reaching MinIO on a private Docker network.
+   * The signature covers the host, so links must be signed for the public origin.
+   */
+  @IsOptional()
+  @IsUrl({ require_tld: false, require_protocol: true })
+  STORAGE_PRESIGN_ORIGIN?: string;
+
   @Transform(toBoolean)
   @IsBoolean()
   STORAGE_AUTO_CREATE_BUCKETS = false;

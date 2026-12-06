@@ -12,16 +12,34 @@ export type FileVisibility = 'public' | 'private';
 export class StorageService implements OnModuleInit {
   private readonly logger = new Logger(StorageService.name);
   private readonly client: Client;
+  /** Signs download links for the origin browsers use; same as `client` unless STORAGE_PRESIGN_ORIGIN is set. */
+  private readonly presignClient: Client;
 
   constructor(private readonly config: AppConfigService) {
+    const credentials = {
+      accessKey: config.get('STORAGE_ACCESS_KEY'),
+      secretKey: config.get('STORAGE_SECRET_KEY'),
+      region: config.get('STORAGE_REGION'),
+    };
     this.client = new Client({
       endPoint: config.get('STORAGE_ENDPOINT'),
       port: config.get('STORAGE_PORT'),
       useSSL: config.get('STORAGE_USE_SSL'),
-      accessKey: config.get('STORAGE_ACCESS_KEY'),
-      secretKey: config.get('STORAGE_SECRET_KEY'),
-      region: config.get('STORAGE_REGION'),
+      ...credentials,
     });
+    const presignOrigin = config.get('STORAGE_PRESIGN_ORIGIN');
+    if (presignOrigin) {
+      const url = new URL(presignOrigin);
+      const useSSL = url.protocol === 'https:';
+      this.presignClient = new Client({
+        endPoint: url.hostname,
+        port: url.port ? Number(url.port) : useSSL ? 443 : 80,
+        useSSL,
+        ...credentials,
+      });
+    } else {
+      this.presignClient = this.client;
+    }
   }
 
   get publicBucket(): string {
@@ -107,7 +125,8 @@ export class StorageService implements OnModuleInit {
     const headers = downloadName
       ? { 'response-content-disposition': `attachment; filename="${downloadName.replace(/["\\\r\n]/g, '_')}"` }
       : undefined;
-    return this.client.presignedGetObject(
+    // Signing is local (the region is configured), so the public origin need not be reachable from the api.
+    return this.presignClient.presignedGetObject(
       this.privateBucket,
       objectKey,
       this.config.get('STORAGE_PRESIGNED_TTL_SECONDS'),
